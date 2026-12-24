@@ -39,6 +39,12 @@ public sealed class Form1 : Form
     private DataGridView? assemblyGrid;
     private DataGridView? descriptorGrid;
     private RichTextBox? simulatorText;
+    private DiagramViewer? lexerDiagram;
+    private DiagramViewer? lrDiagram;
+    private DiagramViewer? llTreeDiagram;
+    private DiagramViewer? lrTreeDiagram;
+    private DiagramViewer? astDiagram;
+    private LexerResult? latestLexerResult;
     private readonly Dictionary<string, Label> phaseStatuses = new();
     private readonly Dictionary<string, string> grammarDescriptions;
     private readonly Dictionary<string, (string Valid, string Invalid)> examples;
@@ -154,7 +160,7 @@ public sealed class Form1 : Form
 
         var hint = new Label
         {
-            Text = "Phase 2: hand-written DFA lexer and lexical symbol table.",
+            Text = "All phases complete • hand-built compiler pipeline.",
             ForeColor = Color.FromArgb(75, 75, 75),
             AutoSize = true,
             Anchor = AnchorStyles.Left,
@@ -219,10 +225,10 @@ public sealed class Form1 : Form
     private Control CreateResultsArea()
     {
         var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(12, 4) };
-        foreach (var name in new[] { "Tokens", "Symbol Table", "LL(1)", "LR(1)", "Semantic", "Optimisation", "Code" })
+        foreach (var name in new[] { "Tokens", "Symbol Table", "LL(1)", "LR(1)", "Semantic", "Optimisation", "Code", "Diagrams" })
         {
             var page = new TabPage(name) { BackColor = Color.White, Padding = new Padding(4) };
-            page.Controls.Add(name == "LL(1)" ? CreateLlView() : name == "LR(1)" ? CreateLrView() : name == "Semantic" ? CreateSemanticView() : name == "Optimisation" ? CreateOptimizationView() : name == "Code" ? CreateCodeView() : CreatePlaceholder(name));
+            page.Controls.Add(name == "LL(1)" ? CreateLlView() : name == "LR(1)" ? CreateLrView() : name == "Semantic" ? CreateSemanticView() : name == "Optimisation" ? CreateOptimizationView() : name == "Code" ? CreateCodeView() : name == "Diagrams" ? CreateDiagramsView() : CreatePlaceholder(name));
             tabs.TabPages.Add(page);
         }
         return tabs;
@@ -237,6 +243,22 @@ public sealed class Form1 : Form
         tabs.TabPages.Add(CreateLlPage("Descriptor Trace", descriptorGrid));
         simulatorText = CreateReadOnlyTextBox();
         tabs.TabPages.Add(CreateLlPage("Simulator", simulatorText));
+        return tabs;
+    }
+
+    private Control CreateDiagramsView()
+    {
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        lexerDiagram = new DiagramViewer();
+        tabs.TabPages.Add(CreateLlPage("Lexer DFA", lexerDiagram));
+        lrDiagram = new DiagramViewer();
+        tabs.TabPages.Add(CreateLlPage("LR(1) DFA", lrDiagram));
+        llTreeDiagram = new DiagramViewer();
+        tabs.TabPages.Add(CreateLlPage("LL(1) Parse Tree", llTreeDiagram));
+        lrTreeDiagram = new DiagramViewer();
+        tabs.TabPages.Add(CreateLlPage("LR(1) Parse Tree", lrTreeDiagram));
+        astDiagram = new DiagramViewer();
+        tabs.TabPages.Add(CreateLlPage("AST", astDiagram));
         return tabs;
     }
 
@@ -297,8 +319,10 @@ public sealed class Form1 : Form
         if (phase == "Tokens")
         {
             tokenGrid = CreateGrid(["Lexeme", "Token", "Line", "Column", "Offset"]);
+            tokenGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             var grid = tokenGrid;
             grid.Rows.Add("—", "Compile to populate", "—", "—", "—");
+            grid.SelectionChanged += (_, _) => UpdateLexerPathHighlight();
             return grid;
         }
         if (phase == "Symbol Table")
@@ -425,6 +449,8 @@ public sealed class Form1 : Form
     {
         ClearResults();
         var result = new DfaLexer().Scan(sourceEditor.Text);
+        latestLexerResult = result;
+        PopulateLexerDiagram(result);
 
         if (tokenGrid is not null)
         {
@@ -565,6 +591,7 @@ public sealed class Form1 : Form
 
     private void PopulateSemanticResults(SemanticResult result)
     {
+        if (result.Root is not null) astDiagram?.ShowTreeRecursive(ToDiagramNode(result.Root, "ast"));
         if (semanticRulesText is not null)
         {
             semanticRulesText.Text = string.Join(Environment.NewLine, result.TranslationRules);
@@ -640,6 +667,7 @@ public sealed class Form1 : Form
             parseTreeView.Nodes.Add(root);
             root.Expand();
         }
+        llTreeDiagram?.ShowTreeRecursive(ToDiagramNode(result.Root, "ll"));
     }
 
     private void PopulateLrResults(LrParseResult result)
@@ -650,6 +678,23 @@ public sealed class Form1 : Form
                 string.Join(Environment.NewLine, result.Build.Productions.Select(production =>
                     $"{production.Number}: {production}"));
         }
+        var graph = new DiagramModel { StartNode = "I0" };
+        foreach (var state in result.Build.States)
+        {
+            var items = state.Items.GroupBy(item => (item.ProductionNumber, item.Dot));
+            var lines = items.Select(group =>
+            {
+                var production = result.Build.Productions.Single(value => value.Number == group.Key.ProductionNumber);
+                var right = production.Right.ToList();
+                right.Insert(group.Key.Dot, "·");
+                var lookaheads = string.Join(",", group.Select(item => item.Lookahead).Distinct().OrderBy(value => value, StringComparer.Ordinal));
+                return $"{production.Left} -> {string.Join(' ', right)}, {{{lookaheads}}}";
+            });
+            var accepting = state.Items.Any(item => item.ProductionNumber == 0 && item.Dot == result.Build.Productions[0].Right.Count);
+            graph.Nodes.Add(new DiagramNode($"I{state.Number}", $"I{state.Number}\n{string.Join("\n", lines)}", accepting));
+        }
+        graph.Edges.AddRange(result.Build.Transitions.Select(edge => new DiagramEdge($"I{edge.FromState}", $"I{edge.ToState}", edge.Symbol)));
+        lrDiagram?.ShowGraph(graph);
         lrStatesGrid?.Rows.Clear();
         if (lrStatesGrid is not null)
         {
@@ -681,6 +726,7 @@ public sealed class Form1 : Form
             lrTreeView.Nodes.Add(root);
             root.Expand();
         }
+        lrTreeDiagram?.ShowTreeRecursive(ToDiagramNode(result.Root, "lr"));
     }
 
     private static string FormatLrItem(LrItem item, LrBuildResult build)
@@ -689,6 +735,55 @@ public sealed class Form1 : Form
         var right = production.Right.ToList();
         right.Insert(item.Dot, "·");
         return $"{production.Left} -> {string.Join(' ', right)}, {{{item.Lookahead}}}";
+    }
+
+    private void PopulateLexerDiagram(LexerResult result)
+    {
+        var graph = new DiagramModel { StartNode = "0" };
+        graph.Nodes.AddRange(result.DfaStates.Select(state => new DiagramNode(
+            state.Number.ToString(), $"{state.Number}\n{state.Label}", state.IsAccepting, true)));
+        graph.Edges.AddRange(result.DfaTransitions.Select(edge => new DiagramEdge(
+            edge.From.ToString(), edge.To.ToString(), edge.Label)));
+        lexerDiagram?.ShowGraph(graph);
+    }
+
+    private void UpdateLexerPathHighlight()
+    {
+        if (latestLexerResult is null || tokenGrid is null || tokenGrid.SelectedRows.Count == 0) return;
+        var index = tokenGrid.SelectedRows[0].Index;
+        if (index < 0 || index >= latestLexerResult.Tokens.Count) return;
+        var path = latestLexerResult.Tokens[index].DfaPath;
+        var edges = path.Zip(path.Skip(1), (from, to) => (from, to));
+        var graph = new DiagramModel { StartNode = "0" };
+        graph.Nodes.AddRange(latestLexerResult.DfaStates.Select(state => new DiagramNode(
+            state.Number.ToString(), $"{state.Number}\n{state.Label}", state.IsAccepting, true)));
+        graph.Edges.AddRange(latestLexerResult.DfaTransitions.Select(edge => new DiagramEdge(
+            edge.From.ToString(), edge.To.ToString(), edge.Label)));
+        lexerDiagram?.ShowGraph(graph, edges);
+    }
+
+    private static DiagramNode ToDiagramNode(ParseTreeNode source, string prefix)
+    {
+        var next = 0;
+        DiagramNode Convert(ParseTreeNode node)
+        {
+            var result = new DiagramNode($"{prefix}{next++}", node.Label);
+            foreach (var child in node.Children) result.Children.Add(Convert(child));
+            return result;
+        }
+        return Convert(source);
+    }
+
+    private static DiagramNode ToDiagramNode(AstNode source, string prefix)
+    {
+        var next = 0;
+        DiagramNode Convert(AstNode node)
+        {
+            var result = new DiagramNode($"{prefix}{next++}", node.Label);
+            foreach (var child in node.Children) result.Children.Add(Convert(child));
+            return result;
+        }
+        return Convert(source);
     }
 
     private static void AddTreeNodes(TreeNode parent, ParseTreeNode source)
@@ -703,20 +798,30 @@ public sealed class Form1 : Form
 
     private void ClearResults()
     {
+        latestLexerResult = null;
+        lexerDiagram?.ClearDiagram();
+        lrDiagram?.ClearDiagram();
+        llTreeDiagram?.ClearDiagram();
+        lrTreeDiagram?.ClearDiagram();
+        astDiagram?.ClearDiagram();
         errorsGrid.Rows.Clear();
         tokenGrid?.Rows.Clear();
         symbolGrid?.Rows.Clear();
         llGrammarText?.Clear();
+        llTreeDiagram?.ClearDiagram();
         firstFollowGrid?.Rows.Clear();
         parseTableGrid?.Rows.Clear();
         llTraceGrid?.Rows.Clear();
         parseTreeView?.Nodes.Clear();
         lrGrammarText?.Clear();
+        lrDiagram?.ClearDiagram();
+        lrTreeDiagram?.ClearDiagram();
         lrStatesGrid?.Rows.Clear();
         lrTableGrid?.Rows.Clear();
         lrTraceGrid?.Rows.Clear();
         lrTreeView?.Nodes.Clear();
         semanticRulesText?.Clear();
+        astDiagram?.ClearDiagram();
         semanticTreeView?.Nodes.Clear();
         semanticTraceGrid?.Rows.Clear();
         tacGrid?.Rows.Clear();

@@ -18,17 +18,37 @@ public enum TokenKind
     EndOfInput
 }
 
-public sealed record Token(TokenKind Kind, string Lexeme, int Line, int Column, int Offset);
+public sealed record Token(TokenKind Kind, string Lexeme, int Line, int Column, int Offset)
+{
+    public IReadOnlyList<int> DfaPath { get; init; } = [];
+}
 
 public sealed record LexicalError(int Line, int Column, int Offset, string Message);
 
 public sealed record SymbolTableEntry(string Name, string Type, string Scope, int Line, int Offset);
+
+public sealed record LexerDfaState(int Number, string Label, bool IsAccepting);
+
+public sealed record LexerDfaTransition(int From, int To, string Label);
 
 public sealed class LexerResult
 {
     public List<Token> Tokens { get; } = [];
     public List<SymbolTableEntry> Symbols { get; } = [];
     public List<LexicalError> Errors { get; } = [];
+    public IReadOnlyList<LexerDfaState> DfaStates { get; } =
+    [
+        new(0, "Start", false), new(1, "Identifier / keyword", true),
+        new(2, "Integer", true), new(3, "Decimal point", false),
+        new(4, "Float", true), new(5, "Operator / delimiter", true)
+    ];
+    public IReadOnlyList<LexerDfaTransition> DfaTransitions { get; } =
+    [
+        new(0, 1, "letter | _"), new(1, 1, "letter | digit | _"),
+        new(0, 2, "digit"), new(2, 2, "digit"), new(2, 3, "."),
+        new(3, 4, "digit"), new(4, 4, "digit"),
+        new(0, 5, "= + - * / ( ) ; ,")
+    ];
     public bool Succeeded => Errors.Count == 0;
 }
 
@@ -90,7 +110,7 @@ public sealed class DfaLexer
 
                 var lexeme = source[start..index];
                 var kind = Keywords.GetValueOrDefault(lexeme, TokenKind.Identifier);
-                result.Tokens.Add(new Token(kind, lexeme, tokenLine, tokenColumn, tokenOffset));
+                result.Tokens.Add(new Token(kind, lexeme, tokenLine, tokenColumn, tokenOffset) { DfaPath = [0, 1] });
                 if (kind == TokenKind.Identifier)
                     result.Symbols.Add(new SymbolTableEntry(lexeme, "Identifier", "Global", tokenLine, tokenOffset));
                 continue;
@@ -104,7 +124,7 @@ public sealed class DfaLexer
 
             if (SingleCharacterTokens.TryGetValue(current, out var tokenKind))
             {
-                result.Tokens.Add(new Token(tokenKind, current.ToString(), tokenLine, tokenColumn, tokenOffset));
+                result.Tokens.Add(new Token(tokenKind, current.ToString(), tokenLine, tokenColumn, tokenOffset) { DfaPath = [0, 5] });
                 Advance(current, ref index, ref line, ref column);
                 continue;
             }
@@ -121,11 +141,13 @@ public sealed class DfaLexer
         int tokenLine, int tokenColumn, int tokenOffset, LexerResult result)
     {
         var start = index;
+        var hasDecimalPoint = false;
         while (index < source.Length && char.IsDigit(source[index]))
             Advance(source[index], ref index, ref line, ref column);
 
         if (index < source.Length && source[index] == '.')
         {
+            hasDecimalPoint = true;
             Advance('.', ref index, ref line, ref column);
             if (index >= source.Length || !char.IsDigit(source[index]))
             {
@@ -146,7 +168,10 @@ public sealed class DfaLexer
         }
 
         var lexeme = source[start..index];
-        result.Tokens.Add(new Token(TokenKind.Number, lexeme, tokenLine, tokenColumn, tokenOffset));
+        result.Tokens.Add(new Token(TokenKind.Number, lexeme, tokenLine, tokenColumn, tokenOffset)
+        {
+            DfaPath = hasDecimalPoint ? [0, 2, 3, 4] : [0, 2]
+        });
     }
 
     private static bool IsIdentifierStart(char value) => char.IsLetter(value) || value == '_';
