@@ -38,12 +38,15 @@ public sealed record LrAction(LrActionKind Kind, int TargetState = -1, int Produ
 
 public sealed record LrConflict(int State, string Terminal, IReadOnlyList<LrAction> Actions, string Type);
 
+public sealed record LrTransition(int FromState, int ToState, string Symbol);
+
 public sealed class LrBuildResult
 {
     public required string AugmentedStart { get; init; }
     public required List<LrProduction> Productions { get; init; }
     public required List<LrState> States { get; init; }
     public required Dictionary<(int State, string Symbol), int> Gotos { get; init; }
+    public required List<LrTransition> Transitions { get; init; }
     public required Dictionary<(int State, string Terminal), LrAction> Actions { get; init; }
     public required List<LrConflict> Conflicts { get; init; }
     public required HashSet<string> Terminals { get; init; }
@@ -239,6 +242,7 @@ public static class LrParser
             Productions = productions,
             States = states,
             Gotos = gotos,
+            Transitions = gotos.Select(entry => new LrTransition(entry.Key.State, entry.Value, entry.Key.Symbol)).ToList(),
             Actions = actions,
             Conflicts = conflicts,
             Terminals = terminals,
